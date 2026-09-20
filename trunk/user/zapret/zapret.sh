@@ -22,7 +22,7 @@ FILTER_MARK="0x10000000"
 DEFAULT_TCP_PORTS="80,443"
 DEFAULT_UDP_PORTS="443"
 # when port value is *
-DEFAULT_ALL_PORTS="80-65535"
+DEFAULT_ALL_PORTS="80,443,1024-65535"
 
 NFQUEUE_NUM=200
 USER="nobody"
@@ -265,7 +265,12 @@ cb()
     echo "-m connbytes --connbytes-dir $1 --connbytes-mode packets --connbytes 1:$2"
 }
 
-set_chain_rules()
+check_mark()
+{
+    echo "-m mark $1 --mark $DESYNC_MARK/$DESYNC_MARK"
+}
+
+mangle_chain_rules()
 {
     # $1 = "6" - sign that it is ipv6
 
@@ -282,7 +287,7 @@ set_chain_rules()
         done
     fi
 
-    # create iptables rules for ipset mark, mark = ipset name hash
+    # create iptables rules for ipset mark: mark = ipset name hash
     [ -z "$1" ] && for i in $IPSET_FWMARK; do
         if hash=$(get_ipset_name_hash "$i"); then
             ipset -q create $i nethash family inet \
@@ -305,10 +310,19 @@ set_chain_rules()
     done
 }
 
-set_fw_rules()
+filter_fw_rules()
 {
-    local check_mark="-m mark ! --mark $DESYNC_MARK/$DESYNC_MARK"
+    local v
+    [ -n "$2" ] && v="v$2"
 
+    echo "
+-$1 INPUT -p icmp$v -m icmp$2 --icmp${v}-type time-exceeded -m connmark --mark $DESYNC_MARK/$DESYNC_MARK -j DROP
+-$1 FORWARD -p icmp$v -m icmp$2 --icmp${v}-type time-exceeded -m connmark --mark $DESYNC_MARK/$DESYNC_MARK -j DROP
+"
+}
+
+mangle_fw_rules()
+{
     echo "
 -$1 PREROUTING -j zapret_mark
 -$1 OUTPUT -j zapret_out
@@ -316,8 +330,9 @@ set_fw_rules()
 -$1 INPUT -p udp $(cb reply 3) --sport 443 -j zapret_pre
 -$1 FORWARD -p tcp $(cb reply 10) -m multiport --sports 80,443 -j zapret_pre
 -$1 FORWARD -p udp $(cb reply 3) --sport 443 -j zapret_pre
--$1 POSTROUTING -p tcp $check_mark $(cb original 20) -j zapret_post
--$1 POSTROUTING -p udp $check_mark $(cb original 5) -j zapret_post
+-$1 POSTROUTING -p tcp $(check_mark "!") $(cb original 20) -j zapret_post
+-$1 POSTROUTING -p udp $(check_mark "!") $(cb original 5) -j zapret_post
+-$1 POSTROUTING $(check_mark) -j CONNMARK --or-mark $DESYNC_MARK
 "
 }
 
@@ -327,8 +342,11 @@ iptables_stop()
 
     for i in "" $([ -d /proc/sys/net/ipv6 ] && echo 6); do
         ip${i}tables-restore -n 2>/dev/null <<EOF
+*filter
+$(filter_fw_rules D $i)
+COMMIT
 *mangle
-$(set_fw_rules D)
+$(mangle_fw_rules D)
 -F zapret_pre
 -F zapret_post
 -F zapret_out
@@ -354,13 +372,16 @@ iptables_start()
     for i in "" $([ -d /proc/sys/net/ipv6 ] && echo 6); do
         ipset_create_exclude $i
         ip${i}tables-restore -n <<EOF
+*filter
+$(filter_fw_rules I $i)
+COMMIT
 *mangle
 :zapret_pre - [0:0]
 :zapret_post - [0:0]
 :zapret_out - [0:0]
 :zapret_mark - [0:0]
-$(set_fw_rules I)
-$(set_chain_rules $i)
+$(mangle_fw_rules I)
+$(mangle_chain_rules $i)
 COMMIT
 EOF
     done
@@ -598,7 +619,9 @@ touch /tmp/filter.list
 
 ISP_IF="$(nvram get zapret_iface | tr -s ' ,' '\n' | sort -u)"
 if [ -z "$ISP_IF" ]; then
-    ISP_IF4="$(nvram get wan0_ifname)"
+    ISP_IF4="$(nvram get wan0_ifname_t)"
+    [ -n "$ISP_IF4" ] || ISP_IF4="$(nvram get wan0_ifname)"
+
     ISP_IF6="$(nvram get wan0_ifname6)"
 
     ISP_IF=$(printf "%s\n" $ISP_IF4 $ISP_IF6 | sort -u)
