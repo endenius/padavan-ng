@@ -25,6 +25,7 @@
 <script>
 var $j = jQuery.noConflict();
 var ipmonitor = [<% get_static_client(); %>];
+let IPSetList = [<% get_ipset_list_hook(); %>];
 
 $j(document).ready(function() {
 	init_itoggle('zapret_enable', change_zapret_enabled);
@@ -34,7 +35,6 @@ $j(document).ready(function() {
 <script>
 
 <% login_state_hook(); %>
-<% net_iface_list(); %>
 
 function initial(){
 	show_banner(1);
@@ -44,6 +44,7 @@ function initial(){
 
 	if (found_app_zapret()) {
 		showhide_div('tbl_zapret', 1);
+		showhide_div('zapret_ipset', found_support_ipset());
 		change_zapret_enabled();
 	}
 }
@@ -81,6 +82,8 @@ function textarea_zapret_enabled(v){
 
 function change_zapret_enabled(){
 	var v = document.form.zapret_enable[0].checked;
+	const sel_style = getComputedStyle(document.querySelector('select'));
+
 	showhide_div('row_zapret_service', v);
 
 	textarea_zapret_enabled(v);
@@ -88,34 +91,45 @@ function change_zapret_enabled(){
 	let allowed_list, items_list, allowed, items;
 
 	allowed_list = "<% nvram_get_x("", "zapret_iface"); %>";
-	items_list = net_iface_list();
+	items_list = [<% net_iface_list(); %>];
+	allowed = allowed_list.split(',')
+		.map(name => name.trim())
+		.filter(Boolean);
 
-	allowed = allowed_list.replace(/\s+/g, '').split(',')
-		.filter(Boolean)
-		.map(item => item);
-	items = items_list.replace(/\s+/g, '').split(',')
-		.filter(Boolean)
-		.filter(item => !allowed.includes(item))
-		.map(text => ({text, checked: false}))
+	items = new Map(
+		items_list.map(item => [item.name, item.ip])
+	);
 
 	const data_iface = [
-		...allowed.map(text => ({text, checked: true})),
-		...items
+		...allowed.map(name => ({
+			text: name,
+			title: items.get(name) ?? "",
+			checked: true
+		})),
+		...items_list
+			.filter(item => !allowed.includes(item.name))
+			.map(item => ({
+				text: item.name,
+				title: item.ip,
+				checked: false
+			}))
 	];
 
 	$j('#zapret_iface_list').multiSelectDropdown({
 		items: data_iface,
 		placeholder: "<#APChnAuto#>",
-		width: '320px',
+		width: '318px',
 		allowDelete: false,
 		allowAdd: false,
-		addSuggestionText: '<#CTL_add#>',
-		removeSpaces: true,
-		allowedItems: '^[a-zA-Z0-9-_.:]+$',
-		allowedAlert: '<#JS_field_noletter#>',
 		onChange: function(selected){
 			document.form.zapret_iface.value = selected.join(',');
 		}
+	}).css({
+		color: sel_style.color,
+		backgroundColor: sel_style.backgroundColor,
+		border: sel_style.border,
+		borderRadius: sel_style.borderRadius,
+		borderColor: sel_style.borderColor
 	});
 
 	allowed_list = "<% nvram_get_x("", "zapret_clients_allowed"); %>";
@@ -124,6 +138,7 @@ function change_zapret_enabled(){
 	allowed = allowed_list.replace(/\s+/g, '').split(',')
 		.filter(Boolean)
 		.map(item => item);
+
 	items = items_list.replace(/\s+/g, '').split(',')
 		.filter(Boolean)
 		.filter(ip => !allowed.includes(ip))
@@ -142,7 +157,7 @@ function change_zapret_enabled(){
 	$j('#zapret_clients_list').multiSelectDropdown({
 		items: data_clients,
 		placeholder: "<#ZapretWORestrictions#>",
-		width: '320px',
+		width: '318px',
 		allowDelete: true,
 		allowAdd: true,
 		addSuggestionText: '<#CTL_add#>',
@@ -156,6 +171,79 @@ function change_zapret_enabled(){
 				.map(item => item.text)
 				.join(',');
 		}
+	}).css({
+		color: sel_style.color,
+		backgroundColor: sel_style.backgroundColor,
+		border: sel_style.border,
+		borderRadius: sel_style.borderRadius,
+		borderColor: sel_style.borderColor
+	});
+
+	if (!found_support_ipset())
+		return;
+
+	const excludeNames = new Set([
+		"nozapret", "nozapret6", "nozapret.list",
+		"vpn.remote", "vpn.exclude", "vpn.clients", "vpn.remote.list", "vpn.exclude.list",
+		"tor.remote", "tor.exclude", "tor.clients"
+	]);
+
+	allowed_list = "<% nvram_get_x("", "zapret_ipset_exclude"); %>";
+	allowed = allowed_list.replace(/\s+/g, '').split(',')
+		.filter(Boolean)
+		.map(item => ({text: item, checked: true }));
+
+	const map = new Map(
+		allowed.map(item => [item.text, {...item, title: ""}])
+	);
+
+	for (const item of IPSetList) {
+		if (excludeNames.has(item.name)) {
+			continue;
+		}
+
+		// russian word declension...
+		const title = item.entries
+			? `${item.entries} ${declOfNum(item.entries, ['<#Entries1#>', '<#Entries2#>', '<#Entries#>'])}`
+			: "";
+
+		if (map.has(item.name)) {
+			map.get(item.name).title = title;
+		} else {
+			map.set(item.name, {text: item.name, title, checked: false });
+		}
+	}
+
+	const result = [...map.values()].sort((a, b) => {
+		if (a.checked !== b.checked) {
+			return a.checked ? -1 : 1;
+		}
+
+		const aUpper = a.text[0] === a.text[0].toUpperCase();
+		const bUpper = b.text[0] === b.text[0].toUpperCase();
+
+		if (aUpper !== bUpper) {
+			return aUpper ? -1 : 1;
+		}
+
+		return a.text.localeCompare(b.text);
+	});
+
+	$j('#zapret_ipset_exclude').multiSelectDropdown({
+		items: result,
+		placeholder: "<#Select_menu_default#>",
+		width: '318px',
+		allowDelete: false,
+		allowAdd: false,
+		onChange: function(selected){
+			document.form.zapret_ipset_exclude.value = selected.join(',');
+		}
+	}).css({
+		color: sel_style.color,
+		backgroundColor: sel_style.backgroundColor,
+		border: sel_style.border,
+		borderRadius: sel_style.borderRadius,
+		borderColor: sel_style.borderColor
 	});
 }
 
@@ -204,6 +292,10 @@ function zapret_strategy_change(o, v) {
         text-wrap: nowrap;
         font-family: 'Courier New', Courier, mono;
         font-size: 12px;
+    }
+    .nav-tabs > li > a {
+        padding-right: 8px;
+        padding-left: 8px;
     }
 </style>
 </head>
@@ -258,7 +350,7 @@ function zapret_strategy_change(o, v) {
                                     <div id="tabMenu" class="submenuBlock"></div>
                                     <div class="alert alert-info" style="margin: 10px;"><#Adm_Svc_Zapret_Info#></div>
 
-                                    <table width="100%" cellpadding="4" cellspacing="0" class="table" id="tbl_zapret" style="display:none">
+                                    <table width="100%" cellpadding="4" cellspacing="0" class="table" id="tbl_zapret">
                                         <tr>
                                             <th width="50%" style="border-top: 0 none"><a class="help_tooltip" href="javascript:void(0);" onmouseover="openTooltip(this, 25, 2);"><#Adm_Svc_Zapret_Enable#></a></th>
                                             <td style="border-top: 0 none">
@@ -274,7 +366,7 @@ function zapret_strategy_change(o, v) {
                                             </td>
                                         </tr>
 
-                                        <tbody id="row_zapret_service" style="display:none; border: none">
+                                        <tbody id="row_zapret_service" style="border: none">
                                         <tr>
                                             <th><#PPPConnection_x_WANType_statusname#>:</th>
                                             <td>
@@ -287,6 +379,13 @@ function zapret_strategy_change(o, v) {
                                                 <span id="zapret_clients_list"></span>
                                                 <input type="hidden" name="zapret_clients" value="<% nvram_get_x("", "zapret_clients"); %>">
                                                 <input type="hidden" name="zapret_clients_allowed" value="<% nvram_get_x("", "zapret_clients_allowed"); %>">
+                                            </td>
+                                        </tr>
+                                        <tr id="zapret_ipset" style="display: none">
+                                            <th><#ZapretIPSetExclude#>:</th>
+                                            <td>
+                                                <span id="zapret_ipset_exclude"></span>
+                                                <input type="hidden" name="zapret_ipset_exclude" value="<% nvram_get_x("", "zapret_ipset_exclude"); %>">
                                             </td>
                                         </tr>
                                         <tr>
@@ -315,7 +414,7 @@ function zapret_strategy_change(o, v) {
                                                     <option value="8" <% nvram_match_x("", "zapret_strategy", "8","selected"); %>><#ZapretStrategyProfile#> #8</option>
                                                     <option value="9" <% nvram_match_x("", "zapret_strategy", "9","selected"); %>><#ZapretStrategyProfile#> #9</option>
                                                 </select>
-                                                <input type="button" class="btn btn-mini btn-danger" style="outline:0" onclick="restoreZapret();" value="<#CTL_restore#>"/>
+                                                &nbsp;<input type="button" class="btn btn-info" style="outline:0" onclick="restoreZapret();" value="<#CTL_restore#>"/>
                                             </td>
                                             <tr>
                                                 <td id="zapret.strategy" colspan="2" style="padding-top: 0px; border-top: 0 none; display:none">
@@ -347,7 +446,7 @@ function zapret_strategy_change(o, v) {
                                                             <#ZapretAutomaticList#>:
                                                         </td>
                                                         <td style="border:0px; padding-bottom: 4px; padding-left: 13px; position: relative">
-                                                            <input type="button" class="btn btn-mini btn-danger" style="outline:0; position: absolute; top: -18px; left: 120px" onclick="restoreZapretDomain();" value="<#CTL_restore#>"/>
+                                                            <input type="button" class="btn btn-info" style="max-width: 94px; outline:0; position: absolute; top: -18px; left: 124px" onclick="restoreZapretDomain();" value="<#CTL_restore#>"/>
                                                             <#ZapretExclusionList#>:
                                                         </td>
                                                     </tr>

@@ -41,6 +41,7 @@
 #include <net/if.h>
 #include <linux/types.h>
 #include <linux/sockios.h>
+#include <ifaddrs.h>
 
 #ifndef __user
 #define __user
@@ -60,6 +61,15 @@
 #define GROUP_FLAG_DELETE 	1
 #define GROUP_FLAG_ADD 		2
 #define GROUP_FLAG_REMOVE 	3
+#define MAX_IFACES		32
+
+struct iface {
+    char name[IFNAMSIZ];
+    char ipv4[INET_ADDRSTRLEN];
+#ifdef USE_IPV6
+    char ipv6[INET6_ADDRSTRLEN];
+#endif
+};
 
 static int apply_cgi_group(webs_t wp, int sid, struct variable *var, const char *groupName, int flag);
 static void nvram_clr_group_temp(struct variable *v);
@@ -719,6 +729,8 @@ ej_dump(int eid, webs_t wp, int argc, char **argv)
 		snprintf(filename, sizeof(filename), "%s/%s", STORAGE_ZAPRET_DIR, file+8);
 	else if (strncmp(file, "privoxy.", 8)==0)
 		snprintf(filename, sizeof(filename), "%s/%s", STORAGE_PRIVOXY_DIR, file+8);
+	else if (strncmp(file, "ipsetes.", 8)==0)
+		snprintf(filename, sizeof(filename), "%s/%s", STORAGE_IPSET_DIR, file+8);
 	else
 		snprintf(filename, sizeof(filename), "%s/%s", "/tmp", file);
 
@@ -950,6 +962,14 @@ validate_asp_apply(webs_t wp, int sid)
 #if defined(APP_PRIVOXY)
 			else if (!strncmp(v->name, "privoxy.", 8)) {
 				if (write_textarea_to_file(value, STORAGE_PRIVOXY_DIR, file_name)) {
+					restart_needed_bits |= event_mask;
+					need_mtd_write = 1;
+				}
+			}
+#endif
+#if defined(SUPPORT_IPSET)
+			else if (!strncmp(v->name, "ipsetes.", 8)) {
+				if (write_textarea_to_file(value, STORAGE_IPSET_DIR, file_name)) {
 					restart_needed_bits |= event_mask;
 					need_mtd_write = 1;
 				}
@@ -2017,7 +2037,7 @@ nf_values_hook(int eid, webs_t wp, int argc, char **argv)
 {
 	FILE *fp;
 	char nf_count[32];
-	
+
 	fp = fopen("/proc/sys/net/netfilter/nf_conntrack_count", "r");
 	if (fp) {
 		nf_count[0] = 0;
@@ -2038,21 +2058,126 @@ nf_values_hook(int eid, webs_t wp, int argc, char **argv)
 static int
 net_iface_list_hook(int eid, webs_t wp, int argc, char **argv)
 {
-	FILE *fp;
-	char ifaces[256];
+	struct ifaddrs *addrs, *ifa;
+	struct iface ifaces[MAX_IFACES] = {0};
+	int count = 0;
 
-	fp = popen("ls -1 /sys/class/net | grep -vE '^(lo|ra[0-9]|rai[0-9]|wds)' | tr '\n' ','", "r");
+	if (getifaddrs(&addrs) == -1) {
+		return 1;
+	}
+
+	for (ifa = addrs; ifa; ifa = ifa->ifa_next) {
+		if (!ifa->ifa_name ||
+		    !ifa->ifa_addr ||
+		    strcmp(ifa->ifa_name, "lo") == 0)
+			continue;
+
+		int af = ifa->ifa_addr->sa_family;
+
+		if (af != AF_INET
+#ifdef USE_IPV6
+			&& af != AF_INET6
+#endif
+		)
+			continue;
+
+		struct iface *p = NULL;
+
+		for (int i = 0; i < count; i++) {
+			if (strcmp(ifaces[i].name, ifa->ifa_name) == 0) {
+				p = &ifaces[i];
+				break;
+			}
+		}
+
+		if (!p) {
+			if (count >= MAX_IFACES)
+				continue;
+
+			p = &ifaces[count++];
+			snprintf(p->name, sizeof(p->name), "%s", ifa->ifa_name);
+		}
+
+		if (af == AF_INET && !p->ipv4[0]) {
+			struct sockaddr_in *addr = (struct sockaddr_in *)ifa->ifa_addr;
+
+			inet_ntop(AF_INET, &addr->sin_addr, p->ipv4, sizeof(p->ipv4));
+		}
+#ifdef USE_IPV6
+		else if (af == AF_INET6 && !p->ipv6[0]) {
+			struct sockaddr_in6 *addr = (struct sockaddr_in6 *)ifa->ifa_addr;
+
+			if (!IN6_IS_ADDR_LINKLOCAL(&addr->sin6_addr)) {
+				inet_ntop(AF_INET6, &addr->sin6_addr, p->ipv6, sizeof(p->ipv6));
+			}
+		}
+#endif
+	}
+
+	freeifaddrs(addrs);
+
+	int first = 1;
+
+	for (int i = 0; i < count; i++) {
+		struct iface *p = &ifaces[i];
+		const char *ip = p->ipv4;
+
+#ifdef USE_IPV6
+		if (!ip[0])
+			ip = p->ipv6;
+#endif
+
+		if (!ip[0])
+			continue;
+
+		websWrite(wp,
+			  "%s {\"name\": \"%s\", \"ip\": \"%s\"}",
+			  first ? "" : ",\n",
+			  p->name, ip);
+
+		first = 0;
+	}
+
+	return 0;
+}
+
+static int
+get_ipset_list_hook(int eid, webs_t wp, int argc, char **argv)
+{
+#if defined(SUPPORT_IPSET)
+	FILE *fp;
+	const char *cmd = "ipset -q -t list | grep -E '^(Name|Number of entries):'";
+	char line[256] = {0};
+	char name[128] = {0};
+	char entries[32] = {0};
+	int first = 1;
+	int waiting_for_entries = 0;
+
+	fp = popen(cmd, "r");
 	if (fp == NULL) {
 		return 1;
 	}
 
-	if (fgets(ifaces, sizeof(ifaces), fp) == NULL) {
-		pclose(fp);
-		return 1;
-	}
-	pclose(fp);
+	while (fgets(line, sizeof(line), fp)) {
+		line[strcspn(line, "\r\n")] = 0;
 
-	websWrite(wp, "function net_iface_list() { return '%s';}\n", ifaces);
+		if (strncmp(line, "Name: ", 6) == 0) {
+			sscanf(line + 6, " %127s", name);
+			waiting_for_entries = 1;
+		}
+		else if (strncmp(line, "Number of entries: ", 19) == 0 && waiting_for_entries) {
+			sscanf(line + 19, " %31s", entries);
+			if (!first) {
+				websWrite(wp, ",");
+			}
+			websWrite(wp, "{\"name\": \"%s\", \"entries\": \"%s\"}", name, entries);
+			first = 0;
+			waiting_for_entries = 0;
+		}
+	}
+
+	pclose(fp);
+#endif
 	return 0;
 }
 
@@ -4149,6 +4274,7 @@ struct ej_handler ej_handlers[] =
 	{ "openvpn_srv_cert_hook", openvpn_srv_cert_hook},
 	{ "openvpn_cli_cert_hook", openvpn_cli_cert_hook},
 	{ "net_iface_list", net_iface_list_hook},
+	{ "get_ipset_list_hook", get_ipset_list_hook},
 	{ NULL, NULL }
 };
 
