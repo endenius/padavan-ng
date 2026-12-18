@@ -1,6 +1,6 @@
 # https://downloads.uclibc-ng.org/releases
 
-SRC_VER = 1.0.58
+SRC_VER = 1.0.60
 SRC_NAME = uClibc-ng-$(SRC_VER)
 SRC_URL = https://downloads.uclibc-ng.org/releases/$(SRC_VER)/$(SRC_NAME).tar.xz
 
@@ -74,4 +74,4 @@ romfs:
 
 clean:
 	rm -f $(DESTDIR)/.installed_$(SRC_NAME)
-	$(MAKE) -C $(SRC_NAME) distclean
+	$(MAKE) -C $(SRC_NAME) distclean ||:

@@ -1,6 +1,6 @@
-# https://github.com/aarond10
+# https://github.com/aarond10/https_dns_proxy
 
-SRC_VER = 0ba0525
+SRC_VER = f654e55
 SRC_NAME = https_dns_proxy-$(SRC_VER)
 SRC_URL = https://github.com/aarond10/https_dns_proxy/archive/refs/heads/master.tar.gz
 
@@ -33,6 +33,7 @@ configure:
 	( mkdir -p $(SRC_NAME)/build && cd $(SRC_NAME)/build ; \
 	cmake   -DCMAKE_INSTALL_PREFIX=/usr \
 		-DCMAKE_BUILD_TYPE=Release \
+		-DCLANG_TIDY_EXE= \
 		-DGIT_EXECUTABLE= \
 		-DSW_VERSION=git-$(SRC_VER) \
 		-DCMAKE_TOOLCHAIN_FILE=$(ROOTDIR)/include/cross-mipsel-linux.cmake .. \
